@@ -40,14 +40,13 @@
       justify-content: center;
       font-size: min(9.5vw, 40px);
       cursor: pointer;
-      position: relative;
     }
     .light { background: #ebecd0; }
     .dark { background: #739552; }
     .selected { background: #f5f682 !important; }
     .hint-from { background: #ff9800 !important; }
     .hint-to { background: #4caf50 !important; }
-    .piece-w { color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.85), 0 0 1px #000; }
+    .piece-w { color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.9), 0 0 1px #000; }
     .piece-b { color: #111111; text-shadow: 0 1px 1px rgba(255,255,255,0.4); }
     .controls {
       width: 92vw;
@@ -112,175 +111,296 @@
     <div id="hint-box">Ход белых • Нажмите на фигуру</div>
   </div>
 
-  <script src="https://cloudflare.com"></script>
   <script>
-    const game = new Chess();
-    let selectedSq = null;
-    let hintFrom = null;
-    let hintTo = null;
-    let flipped = false;
+    const START_BOARD = [
+      ['r','n','b','q','k','b','n','r'],
+      ['p','p','p','p','p','p','p','p'],
+      ['','','','','','','',''],
+      ['','','','','','','',''],
+      ['','','','','','','',''],
+      ['','','','','','','',''],
+      ['P','P','P','P','P','P','P','P'],
+      ['R','N','B','Q','K','B','N','R']
+    ];
 
-    const piecesUnicode = {
-      wP: '♟', wN: '♞', wB: '♝', wR: '♜', wQ: '♛', wK: '♚',
-      bP: '♟', bN: '♞', bB: '♝', bR: '♜', bQ: '♛', bK: '♚'
+    const GLYPHS = {
+      P:'♟', N:'♞', B:'♝', R:'♜', Q:'♛', K:'♚',
+      p:'♟', n:'♞', b:'♝', r:'♜', q:'♛', k:'♚'
     };
 
+    const VALS = { p:100, n:320, b:330, r:500, q:900, k:20000 };
+
+    let board = [];
+    let turn = 'w';
+    let history = [];
+    let selected = null;
+    let hintMove = null;
+    let flipped = false;
+
+    const boardEl = document.getElementById('board');
     const eloSlider = document.getElementById('elo');
     const eloVal = document.getElementById('elo-val');
     const hintBox = document.getElementById('hint-box');
-    const boardEl = document.getElementById('board');
 
     eloSlider.oninput = () => eloVal.textContent = eloSlider.value;
 
-    function renderBoard() {
+    function cloneBoard(b) { return b.map(r => r.slice()); }
+    function isWhite(p) { return p && p === p.toUpperCase(); }
+    function pieceColor(p) { return !p ? null : (isWhite(p) ? 'w' : 'b'); }
+    function sqName(r, c) { return 'abcdefgh'[c] + (8 - r); }
+
+    function initGame() {
+      board = cloneBoard(START_BOARD);
+      turn = 'w';
+      history = [];
+      selected = null;
+      hintMove = null;
+      hintBox.textContent = 'Ход белых • Нажмите на фигуру';
+      render();
+    }
+
+    function render() {
       boardEl.innerHTML = '';
-      const b = game.board();
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const row = flipped ? 7 - r : r;
           const col = flipped ? 7 - c : c;
-          const sqName = 'abcdefgh'[col] + (8 - row);
-          const sqDiv = document.createElement('div');
-          sqDiv.className = 'sq ' + ((row + col) % 2 === 0 ? 'light' : 'dark');
+          const sq = document.createElement('div');
+          sq.className = 'sq ' + ((row + col) % 2 === 0 ? 'light' : 'dark');
 
-          if (sqName === selectedSq) sqDiv.classList.add('selected');
-          if (sqName === hintFrom) sqDiv.classList.add('hint-from');
-          if (sqName === hintTo) sqDiv.classList.add('hint-to');
+          if (selected && selected.r === row && selected.c === col) sq.classList.add('selected');
+          if (hintMove) {
+            if (hintMove.fr === row && hintMove.fc === col) sq.classList.add('hint-from');
+            if (hintMove.tr === row && hintMove.tc === col) sq.classList.add('hint-to');
+          }
 
-          const piece = b[row][col];
-          if (piece) {
+          const p = board[row][col];
+          if (p) {
             const span = document.createElement('span');
-            span.textContent = piecesUnicode[piece.color + piece.type.toUpperCase()];
-            span.className = piece.color === 'w' ? 'piece-w' : 'piece-b';
-            sqDiv.appendChild(span);
+            span.textContent = GLYPHS[p];
+            span.className = isWhite(p) ? 'piece-w' : 'piece-b';
+            sq.appendChild(span);
           }
 
-          sqDiv.onclick = () => onSquareClick(sqName);
-          boardEl.appendChild(sqDiv);
+          sq.onclick = () => onSquareClick(row, col);
+          boardEl.appendChild(sq);
         }
       }
     }
 
-    function onSquareClick(sq) {
-      if (!selectedSq) {
-        const piece = game.get(sq);
-        if (piece && piece.color === game.turn()) {
-          selectedSq = sq;
-          renderBoard();
-        }
-      } else {
-        const move = game.move({ from: selectedSq, to: sq, promotion: 'q' });
-        selectedSq = null;
-        if (move) {
-          hintFrom = null;
-          hintTo = null;
-          updateStatus();
-        } else {
-          const piece = game.get(sq);
-          if (piece && piece.color === game.turn()) selectedSq = sq;
-        }
-        renderBoard();
-      }
-    }
+    function getPseudoMoves(b, side) {
+      const moves = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = b[r][c];
+          if (!p || pieceColor(p) !== side) continue;
+          const type = p.toLowerCase();
 
-    function updateStatus() {
-      if (game.in_checkmate()) {
-        hintBox.textContent = 'Мат! Игра окончена';
-      } else if (game.in_draw()) {
-        hintBox.textContent = 'Ничья!';
-      } else {
-        hintBox.textContent = (game.turn() === 'w' ? 'Ход белых' : 'Ход чёрных') + (game.in_check() ? ' (Шах!)' : '');
-      }
-    }
-
-    function evaluateBoard(g) {
-      const weights = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
-      let total = 0;
-      const b = g.board();
-      for (let i = 0; i < 8; i++) {
-        for (let j = 0; j < 8; j++) {
-          const p = b[i][j];
-          if (p) total += (p.color === 'w' ? 1 : -1) * weights[p.type];
-        }
-      }
-      return total;
-    }
-
-    function minimax(g, depth, alpha, beta, isMax) {
-      if (depth === 0 || g.game_over()) return evaluateBoard(g);
-      const moves = g.moves();
-      if (isMax) {
-        let maxEval = -Infinity;
-        for (const m of moves) {
-          g.move(m);
-          const ev = minimax(g, depth - 1, alpha, beta, false);
-          g.undo();
-          maxEval = Math.max(maxEval, ev);
-          alpha = Math.max(alpha, ev);
-          if (beta <= alpha) break;
-        }
-        return maxEval;
-      } else {
-        let minEval = Infinity;
-        for (const m of moves) {
-          g.move(m);
-          const ev = minimax(g, depth - 1, alpha, beta, true);
-          g.undo();
-          minEval = Math.min(minEval, ev);
-          beta = Math.min(beta, ev);
-          if (beta <= alpha) break;
-        }
-        return minEval;
-      }
-    }
-
-    function getHint() {
-      const moves = game.moves({ verbose: true });
-      if (moves.length === 0) return;
-
-      hintBox.textContent = 'Думаю...';
-      setTimeout(() => {
-        const elo = parseInt(eloSlider.value);
-        const blunderChance = Math.max(0, (2500 - elo) / 2500);
-
-        if (Math.random() < blunderChance * 0.7) {
-          const rm = moves[Math.floor(Math.random() * moves.length)];
-          applyHint(rm);
-          return;
-        }
-
-        const depth = elo >= 2500 ? 3 : (elo >= 1200 ? 2 : 1);
-        const isWhite = game.turn() === 'w';
-        let bestMove = moves[0];
-        let bestValue = isWhite ? -Infinity : Infinity;
-
-        for (const m of moves) {
-          game.move(m.san);
-          const val = minimax(game, depth - 1, -Infinity, Infinity, !isWhite);
-          game.undo();
-
-          if ((isWhite && val > bestValue) || (!isWhite && val < bestValue)) {
-            bestValue = val;
-            bestMove = m;
+          if (type === 'p') {
+            const dir = side === 'w' ? -1 : 1;
+            const startRow = side === 'w' ? 6 : 1;
+            if (r + dir >= 0 && r + dir < 8 && !b[r + dir][c]) {
+              moves.push({ fr: r, fc: c, tr: r + dir, tc: c });
+              if (r === startRow && !b[r + 2 * dir][c]) {
+                moves.push({ fr: r, fc: c, tr: r + 2 * dir, tc: c });
+              }
+            }
+            for (const dc of [-1, 1]) {
+              const nr = r + dir, nc = c + dc;
+              if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && b[nr][nc] && pieceColor(b[nr][nc]) !== side) {
+                moves.push({ fr: r, fc: c, tr: nr, tc: nc });
+              }
+            }
+          } else if (type === 'n') {
+            for (const [dr, dc] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]) {
+              const nr = r + dr, nc = c + dc;
+              if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && pieceColor(b[nr][nc]) !== side) {
+                moves.push({ fr: r, fc: c, tr: nr, tc: nc });
+              }
+            }
+          } else if (type === 'k') {
+            for (let dr = -1; dr <= 1; dr++) {
+              for (let dc = -1; dc <= 1; dc++) {
+                if (!dr && !dc) continue;
+                const nr = r + dr, nc = c + dc;
+                if (nr >= 0 && nr < 8 && nc >= 0 && nc < 8 && pieceColor(b[nr][nc]) !== side) {
+                  moves.push({ fr: r, fc: c, tr: nr, tc: nc });
+                }
+              }
+            }
+            if (side === 'w' && r === 7 && c === 4) {
+              if (!b[7][5] && !b[7][6] && b[7][7] === 'R') moves.push({ fr: 7, fc: 4, tr: 7, tc: 6, castle: 'K' });
+              if (!b[7][3] && !b[7][2] && !b[7][1] && b[7][0] === 'R') moves.push({ fr: 7, fc: 4, tr: 7, tc: 2, castle: 'Q' });
+            }
+            if (side === 'b' && r === 0 && c === 4) {
+              if (!b[0][5] && !b[0][6] && b[0][7] === 'r') moves.push({ fr: 0, fc: 4, tr: 0, tc: 6, castle: 'k' });
+              if (!b[0][3] && !b[0][2] && !b[0][1] && b[0][0] === 'r') moves.push({ fr: 0, fc: 4, tr: 0, tc: 2, castle: 'q' });
+            }
+          } else {
+            const dirs = [];
+            if (type === 'r' || type === 'q') dirs.push([-1,0],[1,0],[0,-1],[0,1]);
+            if (type === 'b' || type === 'q') dirs.push([-1,-1],[-1,1],[1,-1],[1,1]);
+            for (const [dr, dc] of dirs) {
+              let nr = r + dr, nc = c + dc;
+              while (nr >= 0 && nr < 8 && nc >= 0 && nc < 8) {
+                if (!b[nr][nc]) {
+                  moves.push({ fr: r, fc: c, tr: nr, tc: nc });
+                } else {
+                  if (pieceColor(b[nr][nc]) !== side) moves.push({ fr: r, fc: c, tr: nr, tc: nc });
+                  break;
+                }
+                nr += dr; nc += dc;
+              }
+            }
           }
         }
-        applyHint(bestMove);
-      }, 30);
+      }
+      return moves;
     }
 
-    function applyHint(move) {
-      hintFrom = move.from;
-      hintTo = move.to;
-      selectedSq = null;
-      renderBoard();
-      hintBox.textContent = `Подсказка: ${move.from} → ${move.to} (${move.san})`;
+    function applyMoveToBoard(b, m) {
+      const nb = cloneBoard(b);
+      let p = nb[m.fr][m.fc];
+      if (p === 'P' && m.tr === 0) p = 'Q';
+      if (p === 'p' && m.tr === 7) p = 'q';
+      nb[m.tr][m.tc] = p;
+      nb[m.fr][m.fc] = '';
+      if (m.castle === 'K') { nb[7][5] = 'R'; nb[7][7] = ''; }
+      if (m.castle === 'Q') { nb[7][3] = 'R'; nb[7][0] = ''; }
+      if (m.castle === 'k') { nb[0][5] = 'r'; nb[0][7] = ''; }
+      if (m.castle === 'q') { nb[0][3] = 'r'; nb[0][0] = ''; }
+      return nb;
     }
 
-    function flipBoard() { flipped = !flipped; renderBoard(); }
-    function undoMove() { game.undo(); hintFrom = null; hintTo = null; selectedSq = null; updateStatus(); renderBoard(); }
-    function resetGame() { game.reset(); hintFrom = null; hintTo = null; selectedSq = null; updateStatus(); renderBoard(); }
+    function inCheck(b, side) {
+      const king = side === 'w' ? 'K' : 'k';
+      let kr = -1, kc = -1;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (b[r][c] === king) { kr = r; kc = c; }
+        }
+      }
+      const opp = side === 'w' ? 'b' : 'w';
+      const oppMoves = getPseudoMoves(b, opp);
+      return oppMoves.some(m => m.tr === kr && m.tc === kc);
+    }
 
-    renderBoard();
-  </script>
-</body>
-</html>
+    function getLegalMoves(b, side) {
+      return getPseudoMoves(b, side).filter(m => !inCheck(applyMoveToBoard(b, m), side));
+    }
+
+    function onSquareClick(r, c) {
+      const legal = getLegalMoves(board, turn);
+      if (selected) {
+const found = legal.find(m => m.fr === selected.r && m.fc === selected.c && m.tr === r && m.tc === c);
+if (found) {
+history.push({ board: cloneBoard(board), turn });
+board = applyMoveToBoard(board, found);
+turn = turn === 'w' ? 'b' : 'w';
+selected = null;
+hintMove = null;
+updateStatus();
+render();
+return;
+}
+}
+if (board[r][c] && pieceColor(board[r][c]) === turn) {
+selected = { r, c };
+} else {
+selected = null;
+}
+render();
+}
+function updateStatus() {
+const legal = getLegalMoves(board, turn);
+if (legal.length === 0) {
+hintBox.textContent = inCheck(board, turn) ? 'Мат! Игра окончена' : 'Пат (ничья)';
+} else {
+hintBox.textContent = (turn === 'w' ? 'Ход белых' : 'Ход чёрных') + (inCheck(board, turn) ? ' (Шах!)' : '');
+}
+}
+function evalPos(b) {
+let score = 0;
+for (let r = 0; r < 8; r++) {
+for (let c = 0; c < 8; c++) {
+const p = b[r][c];
+if (!p) continue;
+const centerBonus = (3.5 - Math.abs(3.5 - r)) + (3.5 - Math.abs(3.5 - c));
+const val = VALS[p.toLowerCase()] + centerBonus * 8;
+score += isWhite(p) ? val : -val;
+}
+}
+return score;
+}
+function minimax(b, depth, alpha, beta, isMax) {
+const side = isMax ? 'w' : 'b';
+const moves = getLegalMoves(b, side);
+if (depth === 0 || moves.length === 0) {
+if (moves.length === 0 && inCheck(b, side)) return isMax ? -99999 : 99999;
+return evalPos(b);
+}
+if (isMax) {
+let best = -Infinity;
+for (const m of moves) {
+const ev = minimax(applyMoveToBoard(b, m), depth - 1, alpha, beta, false);
+best = Math.max(best, ev);
+alpha = Math.max(alpha, ev);
+if (beta <= alpha) break;
+}
+return best;
+} else {
+let best = Infinity;
+for (const m of moves) {
+const ev = minimax(applyMoveToBoard(b, m), depth - 1, alpha, beta, true);
+best = Math.min(best, ev);
+beta = Math.min(beta, ev);
+if (beta <= alpha) break;
+}
+return best;
+}
+}
+function getHint() {
+const moves = getLegalMoves(board, turn);
+if (moves.length === 0) return;
+hintBox.textContent = 'Думаю...';
+setTimeout(() => {
+const elo = parseInt(eloSlider.value);
+const blunderChance = Math.max(0, (2400 - elo) / 2400);
+if (Math.random() < blunderChance * 0.75) {
+const rm = moves[Math.floor(Math.random() * moves.length)];
+showHint(rm);
+return;
+}
+const depth = elo >= 2600 ? 3 : (elo >= 1100 ? 2 : 1);
+const isMax = turn === 'w';
+let bestMove = moves[0];
+let bestScore = isMax ? -Infinity : Infinity;
+for (const m of moves) {
+const score = minimax(applyMoveToBoard(board, m), depth - 1, -Infinity, Infinity, !isMax);
+if ((isMax && score > bestScore) || (!isMax && score < bestScore)) {
+bestScore = score;
+bestMove = m;
+}
+}
+showHint(bestMove);
+}, 30);
+}
+function showHint(m) {
+hintMove = m;
+selected = null;
+render();
+hintBox.textContent = Подсказка: ${sqName(m.fr, m.fc)} → ${sqName(m.tr, m.tc)};
+}
+function flipBoard() { flipped = !flipped; render(); }
+function undoMove() {
+if (history.length === 0) return;
+const prev = history.pop();
+board = prev.board;
+turn = prev.turn;
+selected = null;
+hintMove = null;
+updateStatus();
+render();
+}
+function resetGame() { initGame(); }
+initGame();
