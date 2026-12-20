@@ -7,8 +7,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#1e1e1e">
   <title>Шахматный Помощник</title>
-  <link rel="stylesheet" href="https://unpkg.com">
   <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, sans-serif;
       background: #1e1e1e;
@@ -20,45 +20,71 @@
       align-items: center;
       touch-action: manipulation;
     }
-    h3 { margin: 5px 0 10px; font-size: 18px; }
-    #board { width: 92vw; max-width: 400px; margin-bottom: 12px; }
+    h3 { margin: 4px 0 10px; font-size: 18px; }
+    #board {
+      width: 92vw;
+      max-width: 380px;
+      height: 92vw;
+      max-height: 380px;
+      display: grid;
+      grid-template-columns: repeat(8, 1fr);
+      grid-template-rows: repeat(8, 1fr);
+      border: 3px solid #444;
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .sq {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: min(9.5vw, 40px);
+      cursor: pointer;
+      position: relative;
+    }
+    .light { background: #ebecd0; }
+    .dark { background: #739552; }
+    .selected { background: #f5f682 !important; }
+    .hint-from { background: #ff9800 !important; }
+    .hint-to { background: #4caf50 !important; }
+    .piece-w { color: #ffffff; text-shadow: 0 1px 3px rgba(0,0,0,0.85), 0 0 1px #000; }
+    .piece-b { color: #111111; text-shadow: 0 1px 1px rgba(255,255,255,0.4); }
     .controls {
       width: 92vw;
-      max-width: 400px;
+      max-width: 380px;
       background: #2c2c2c;
       padding: 12px;
       border-radius: 12px;
-      box-sizing: border-box;
     }
     .row {
       display: flex;
       justify-content: space-between;
       align-items: center;
       margin-bottom: 10px;
+      gap: 8px;
     }
-    input[type="range"] { width: 60%; }
+    input[type="range"] { width: 58%; accent-color: #4caf50; }
     button {
       background: #4caf50;
       color: white;
       border: none;
-      padding: 10px 14px;
+      padding: 11px 10px;
       border-radius: 8px;
       font-size: 14px;
       font-weight: bold;
       cursor: pointer;
       flex: 1;
-      margin: 0 4px;
     }
+    button:active { opacity: 0.8; }
     button.secondary { background: #555; }
     #hint-box {
       background: #111;
       padding: 10px;
       border-radius: 8px;
       text-align: center;
-      font-size: 16px;
+      font-size: 15px;
       font-weight: bold;
       color: #ffd700;
-      margin-top: 8px;
     }
   </style>
 </head>
@@ -83,62 +109,98 @@
       <button class="secondary" onclick="resetGame()">Сбросить</button>
     </div>
 
-    <div id="hint-box">Нажмите «Подсказать ход»</div>
+    <div id="hint-box">Ход белых • Нажмите на фигуру</div>
   </div>
 
-  <script src="https://jquery.com"></script>
-  <script src="https://unpkg.com"></script>
   <script src="https://cloudflare.com"></script>
   <script>
     const game = new Chess();
-    let board = null;
-    let selectedSquare = null;
+    let selectedSq = null;
+    let hintFrom = null;
+    let hintTo = null;
+    let flipped = false;
+
+    const piecesUnicode = {
+      wP: '♟', wN: '♞', wB: '♝', wR: '♜', wQ: '♛', wK: '♚',
+      bP: '♟', bN: '♞', bB: '♝', bR: '♜', bQ: '♛', bK: '♚'
+    };
 
     const eloSlider = document.getElementById('elo');
     const eloVal = document.getElementById('elo-val');
     const hintBox = document.getElementById('hint-box');
+    const boardEl = document.getElementById('board');
 
     eloSlider.oninput = () => eloVal.textContent = eloSlider.value;
 
-    // Управление нажатиями для телефона
-    function onSquareClick(square) {
-      if (selectedSquare === null) {
-        const piece = game.get(square);
-        if (piece && piece.color === game.turn()) {
-          selectedSquare = square;
-          highlightSquare(square);
-        }
-      } else {
-        const move = game.move({ from: selectedSquare, to: square, promotion: 'q' });
-        removeHighlights();
-        selectedSquare = null;
-        if (move) {
-          board.position(game.fen());
-          hintBox.textContent = 'Ход сделан: ' + move.san;
+    function renderBoard() {
+      boardEl.innerHTML = '';
+      const b = game.board();
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const row = flipped ? 7 - r : r;
+          const col = flipped ? 7 - c : c;
+          const sqName = 'abcdefgh'[col] + (8 - row);
+          const sqDiv = document.createElement('div');
+          sqDiv.className = 'sq ' + ((row + col) % 2 === 0 ? 'light' : 'dark');
+
+          if (sqName === selectedSq) sqDiv.classList.add('selected');
+          if (sqName === hintFrom) sqDiv.classList.add('hint-from');
+          if (sqName === hintTo) sqDiv.classList.add('hint-to');
+
+          const piece = b[row][col];
+          if (piece) {
+            const span = document.createElement('span');
+            span.textContent = piecesUnicode[piece.color + piece.type.toUpperCase()];
+            span.className = piece.color === 'w' ? 'piece-w' : 'piece-b';
+            sqDiv.appendChild(span);
+          }
+
+          sqDiv.onclick = () => onSquareClick(sqName);
+          boardEl.appendChild(sqDiv);
         }
       }
     }
 
-    function highlightSquare(sq) {
-      $('#board .square-' + sq).css('background', 'rgba(255, 255, 0, 0.4)');
+    function onSquareClick(sq) {
+      if (!selectedSq) {
+        const piece = game.get(sq);
+        if (piece && piece.color === game.turn()) {
+          selectedSq = sq;
+          renderBoard();
+        }
+      } else {
+        const move = game.move({ from: selectedSq, to: sq, promotion: 'q' });
+        selectedSq = null;
+        if (move) {
+          hintFrom = null;
+          hintTo = null;
+          updateStatus();
+        } else {
+          const piece = game.get(sq);
+          if (piece && piece.color === game.turn()) selectedSq = sq;
+        }
+        renderBoard();
+      }
     }
 
-    function removeHighlights() {
-      $('#board .square-55d63').css('background', '');
+    function updateStatus() {
+      if (game.in_checkmate()) {
+        hintBox.textContent = 'Мат! Игра окончена';
+      } else if (game.in_draw()) {
+        hintBox.textContent = 'Ничья!';
+      } else {
+        hintBox.textContent = (game.turn() === 'w' ? 'Ход белых' : 'Ход чёрных') + (game.in_check() ? ' (Шах!)' : '');
+      }
     }
 
-    // Оценка позиции и выбор хода с учетом Эло
     function evaluateBoard(g) {
       const weights = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
       let total = 0;
       const b = g.board();
       for (let i = 0; i < 8; i++) {
         for (let j = 0; j < 8; j++) {
-          const piece = b[i][j];
-          if (piece) {
-            const val = weights[piece.type];
-            total += piece.color === 'w' ? val : -val;
-          }
+          const p = b[i][j];
+          if (p) total += (p.color === 'w' ? 1 : -1) * weights[p.type];
         }
       }
       return total;
@@ -174,20 +236,16 @@
 
     function getHint() {
       const moves = game.moves({ verbose: true });
-      if (moves.length === 0) {
-        hintBox.textContent = 'Игра окончена!';
-        return;
-      }
+      if (moves.length === 0) return;
 
       hintBox.textContent = 'Думаю...';
       setTimeout(() => {
         const elo = parseInt(eloSlider.value);
-        // На низком Эло чаще берем случайные ходы, на высоком — глубокий просчет
         const blunderChance = Math.max(0, (2500 - elo) / 2500);
 
         if (Math.random() < blunderChance * 0.7) {
-          const randomMove = moves[Math.floor(Math.random() * moves.length)];
-          showHint(randomMove);
+          const rm = moves[Math.floor(Math.random() * moves.length)];
+          applyHint(rm);
           return;
         }
 
@@ -201,39 +259,28 @@
           const val = minimax(game, depth - 1, -Infinity, Infinity, !isWhite);
           game.undo();
 
-          if (isWhite && val > bestValue) {
-            bestValue = val;
-            bestMove = m;
-          } else if (!isWhite && val < bestValue) {
+          if ((isWhite && val > bestValue) || (!isWhite && val < bestValue)) {
             bestValue = val;
             bestMove = m;
           }
         }
-        showHint(bestMove);
-      }, 50);
+        applyHint(bestMove);
+      }, 30);
     }
 
-    function showHint(move) {
-      removeHighlights();
-      highlightSquare(move.from);
-      highlightSquare(move.to);
-      hintBox.textContent = `Лучший ход: ${move.from} → ${move.to} (${move.san})`;
+    function applyHint(move) {
+      hintFrom = move.from;
+      hintTo = move.to;
+      selectedSq = null;
+      renderBoard();
+      hintBox.textContent = `Подсказка: ${move.from} → ${move.to} (${move.san})`;
     }
 
-    function flipBoard() { board.flip(); }
-    function undoMove() { game.undo(); board.position(game.fen()); removeHighlights(); }
-    function resetGame() { game.reset(); board.start(); removeHighlights(); hintBox.textContent = 'Новая партия'; }
+    function flipBoard() { flipped = !flipped; renderBoard(); }
+    function undoMove() { game.undo(); hintFrom = null; hintTo = null; selectedSq = null; updateStatus(); renderBoard(); }
+    function resetGame() { game.reset(); hintFrom = null; hintTo = null; selectedSq = null; updateStatus(); renderBoard(); }
 
-    board = Chessboard('board', {
-      position: 'start',
-      pieceTheme: 'https://chessboardjs.com{piece}.png'
-    });
-
-    // Поддержка клика по клеткам на мобильном экране
-    $('#board').on('click', '.square-55d63', function() {
-      const sq = $(this).attr('data-square');
-      onSquareClick(sq);
-    });
+    renderBoard();
   </script>
 </body>
 </html>
